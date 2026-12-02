@@ -42,6 +42,9 @@ func Doctor(repoRoot string) []Check {
 	_, err := os.Stat(filepath.Join(repoRoot, ".shale", "schema-version"))
 	add(".shale/ scaffold present", err == nil, "run `shale init`")
 
+	add("release archives leave out the evidence", EvidenceExcludedFromReleases(repoRoot),
+		"run `shale init` — it adds .shale/.gitattributes (and .shale/go.mod in a Go module) so tag tarballs and Go module zips leave .shale/ out")
+
 	wfPath := filepath.Join(repoRoot, ".github", "workflows", "shale.yml")
 	wf, err := os.ReadFile(wfPath)
 	add("workflow file present", err == nil, "run `shale init` to write .github/workflows/shale.yml")
@@ -62,6 +65,22 @@ func Doctor(repoRoot string) []Check {
 		"no session events yet — run an agent session, or check hooks with the items above")
 
 	return checks
+}
+
+// EvidenceExcludedFromReleases reports whether .shale/ is kept out of the
+// archives a release is downloaded as: `git archive` (tag tarballs and zips)
+// and, in a Go module, the module zip.
+func EvidenceExcludedFromReleases(repoRoot string) bool {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ArchiveAttributesPath))
+	if err != nil || !strings.Contains(string(raw), "export-ignore") {
+		return false
+	}
+	if IsGoModule(repoRoot) {
+		if _, err := os.Stat(filepath.Join(repoRoot, EvidenceGoModPath)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // HookRunsFinalize reports whether the repo's effective pre-push hook exists

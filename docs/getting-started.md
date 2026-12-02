@@ -298,8 +298,17 @@ shale render --local
 .shale/
   config.yaml                  # privacy mode (committed)
   25f37dfc-….yaml              # one file per agent session
+  .gitattributes               # export-ignore: tag tarballs and zips leave .shale/ out
+  go.mod                       # Go modules only: the module zip leaves .shale/ out
   local/                       # gitignored — raw events, prompts; never committed
 ```
+
+The evidence is committed with the code but is not part of a release:
+`git archive` (what GitHub serves as a tag's source download) and, in a Go
+module, the module zip on proxy.golang.org both leave `.shale/` out. Shale
+writes only these two files inside `.shale/`; it does not edit your root
+`.gitattributes`. In a repository set up before v0.2.10, run `shale init`
+again to add them (`shale doctor` reports when they are missing).
 
 Session files record intent, files touched (with hook/git provenance),
 commands with exit codes, model/token/cost metadata, and timestamps —

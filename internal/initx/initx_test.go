@@ -1,7 +1,9 @@
 package initx
 
 import (
+	"archive/tar"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,14 +283,83 @@ func TestInstallGlobalHooksDetectionGated(t *testing.T) {
 	}
 }
 
+// The evidence is committed, but a tag's source archive must not carry it,
+// and in a Go module .shale/ must be a module of its own so the module zip
+// leaves it out.
+func TestScaffoldKeepsEvidenceOutOfReleases(t *testing.T) {
+	root := gitRepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644)
+	if EvidenceExcludedFromReleases(root) {
+		t.Fatal("reported excluded before the scaffold was written")
+	}
+	if _, err := Scaffold(root, "redacted"); err != nil {
+		t.Fatal(err)
+	}
+	if !EvidenceExcludedFromReleases(root) {
+		t.Fatal("not reported excluded after the scaffold was written")
+	}
+	os.WriteFile(filepath.Join(root, ".shale", "0b5e5510.yaml"), []byte("intent: x\n"), 0o644)
+	git("add", "-A")
+	git("commit", "-q", "-m", "x")
+
+	// Committed: the evidence travels with the code.
+	if !strings.Contains(git("ls-files"), ".shale/0b5e5510.yaml") {
+		t.Fatal("evidence is not committed")
+	}
+	// Archived (what GitHub serves for a tag): nothing under .shale/.
+	tr := tar.NewReader(strings.NewReader(git("archive", "--format=tar", "HEAD")))
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, h.Name)
+		if strings.HasPrefix(h.Name, ".shale/") && h.Typeflag != tar.TypeDir {
+			t.Errorf("git archive includes %s", h.Name)
+		}
+	}
+	if !strings.Contains(strings.Join(names, " "), "main.go") {
+		t.Errorf("git archive lost the code itself: %v", names)
+	}
+
+	// .shale/go.mod is a valid go.mod, so Go treats .shale/ as its own module.
+	if _, err := exec.LookPath("go"); err == nil {
+		cmd := exec.Command("go", "mod", "edit", "-json")
+		cmd.Dir = filepath.Join(root, ".shale")
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+		raw, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(raw), `"Path": "shale-evidence"`) {
+			t.Fatalf(".shale/go.mod does not parse as a module: %v\n%s", err, raw)
+		}
+	}
+}
+
 func TestScaffoldIdempotentAndPreserving(t *testing.T) {
 	root := t.TempDir()
 	written, err := Scaffold(root, "redacted")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(written) != 5 {
+	if len(written) != 6 { // no go.mod at the root: no .shale/go.mod
 		t.Fatalf("written = %v", written)
+	}
+	if _, err := os.Stat(filepath.Join(root, EvidenceGoModPath)); !os.IsNotExist(err) {
+		t.Fatal(".shale/go.mod written in a repository that is not a Go module")
 	}
 	wf, _ := os.ReadFile(filepath.Join(root, ".github", "workflows", "shale.yml"))
 	if !strings.Contains(string(wf), "pull_request_target") {
@@ -464,6 +535,7 @@ func TestDoctor(t *testing.T) {
 		"pre-commit hook adds evidence to commits",
 		"Claude Code capture hooks installed (repo or global)",
 		"multi-agent repo hook configs present",
+		"release archives leave out the evidence",
 	} {
 		if !results[name] {
 			t.Errorf("check %q failed after full setup", name)
